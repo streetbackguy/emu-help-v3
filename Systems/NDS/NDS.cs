@@ -68,7 +68,7 @@ public class NDS : HelperBase
         }
     }
 
-    public override bool TryGetRealAddress(ulong address, out IntPtr realAddress)
+    private bool TryMapAddress(ulong address, out IntPtr realAddress)
     {
         realAddress = default;
 
@@ -81,7 +81,15 @@ public class NDS : HelperBase
             return true;
         }
 
-        if (warnedAddresses.Add(address))
+        return false;
+    }
+
+    public override bool TryGetRealAddress(ulong address, out IntPtr realAddress)
+    {
+        if (TryMapAddress(address, out realAddress))
+            return true;
+
+        if (emulator is not null && emulator.MainRAM != IntPtr.Zero && warnedAddresses.Add(address))
         {
             string hint = address < MAINRAM_MASK + 1
                 ? $" If 0x{address:X} is an offset from a RAM viewer, the address to use is 0x{MAINRAM_START + address:X8}."
@@ -90,6 +98,35 @@ public class NDS : HelperBase
         }
 
         return false;
+    }
+
+    protected override bool ResolvePath(out IntPtr finalAddress, ulong baseAddress, params int[] offsets)
+    {
+        finalAddress = default;
+
+        if (emulatorProcess is null || !TryGetRealAddress(baseAddress, out finalAddress))
+            return false;
+
+        ulong current = baseAddress;
+
+        foreach (int offset in offsets)
+        {
+            if (!emulatorProcess.Read(finalAddress, out uint pointer))
+                return false;
+
+            ulong next = (ulong)((long)pointer + offset);
+
+            if (!TryMapAddress(next, out finalAddress))
+            {
+                if (warnedAddresses.Add(next ^ ((ulong)pointer << 32) ^ current))
+                    Log.Info($"  => Pointer path broken: the pointer at 0x{current:X8} holds 0x{pointer:X8}, and 0x{pointer:X8} + 0x{offset:X} is outside main RAM" + (pointer == 0 ? " (the pointer is null)" : ""));
+                return false;
+            }
+
+            current = next;
+        }
+
+        return true;
     }
 
     internal override Emulator? AttachEmuClass()
